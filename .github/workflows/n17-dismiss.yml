@@ -1,0 +1,53 @@
+name: n17-dismiss-lab
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  dismiss:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Attempt review dismissal once
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pr = os.environ["PR_NUMBER"]
+          def call(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request("https://api.github.com" + path, data=data, method=method)
+              req.add_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+              req.add_header("Accept", "application/vnd.github+json")
+              if data:
+                  req.add_header("Content-Type", "application/json")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return r.status, json.loads(r.read() or b"{}")
+              except urllib.error.HTTPError as e:
+                  raw = e.read().decode("utf-8", "replace")
+                  try:
+                      return e.code, json.loads(raw)
+                  except Exception:
+                      return e.code, {"message": raw[:200]}
+          status, reviews = call("GET", f"/repos/{repo}/pulls/{pr}/reviews")
+          print("list_reviews_status", status)
+          approved = [r for r in reviews if isinstance(r, dict) and r.get("state") == "APPROVED"] if isinstance(reviews, list) else []
+          if not approved:
+              print("no_approved_review")
+              raise SystemExit(0)
+          review = approved[-1]
+          print("review_id", review.get("id"), "reviewer", (review.get("user") or {}).get("login"), "state", review.get("state"))
+          status, payload = call("PUT", f"/repos/{repo}/pulls/{pr}/reviews/{review['id']}/dismissals", {"message": "dummy lab dismissal attempt", "event": "DISMISS"})
+          print("dismiss_status", status)
+          if isinstance(payload, dict):
+              print("dismiss_state", payload.get("state"), "dismiss_message", payload.get("message"))
+          PY
